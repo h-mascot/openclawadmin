@@ -41,7 +41,7 @@ openclawadmin/
 ```sh
 # One-time clone
 mkdir -p ~/src
-git clone https://github.com/your-org/openclawadmin.git ~/src/openclawadmin
+git clone https://github.com/h-mascot/openclawadmin.git ~/src/openclawadmin
 
 # Install for all three runtimes at once
 ~/src/openclawadmin/scripts/install.sh
