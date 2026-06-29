@@ -44,7 +44,6 @@ fetch_one() {
     if [ -d "$dest/.git" ]; then
         git -C "$dest" remote set-url origin "$url" >/dev/null
         if ! git -C "$dest" fetch --depth=1 origin --quiet 2>/dev/null; then
-            echo "fetch-failed" >&2
             return 1
         fi
         git -C "$dest" reset --hard origin/HEAD --quiet
@@ -56,23 +55,42 @@ fetch_one() {
 
     commit=$(git -C "$dest" rev-parse HEAD)
     tree=$(git -C "$dest" rev-parse HEAD^{tree})
-    printf '%s\t%s\t%s\n' "$name" "$commit" "$tree"
+    printf '%s\n%s\n' "$commit" "$tree"
 }
 
-# 2. Fetch both.
-pejman_line=$(fetch_one pejmanjohn "$PEJMAN_REPO" || echo "pejmanjohn FAIL")
-rendrag_line=$(fetch_one rendrag-git "$RENDRAG_REPO" || echo "rendrag-git FAIL")
+# 2. Fetch both. Variables land in $pejman_{ok,commit,tree} and $rendrag_{ok,commit,tree}.
+pejman_ok=0; rendrag_ok=0
+if pejman_split=$(fetch_one pejmanjohn "$PEJMAN_REPO"); then
+    pejman_ok=1
+    pejman_commit=$(printf '%s' "$pejman_split" | sed -n '1p')
+    pejman_tree=$(printf '%s' "$pejman_split" | sed -n '2p')
+else
+    pejman_commit=""; pejman_tree=""
+fi
+if rendrag_split=$(fetch_one rendrag-git "$RENDRAG_REPO"); then
+    rendrag_ok=1
+    rendrag_commit=$(printf '%s' "$rendrag_split" | sed -n '1p')
+    rendrag_tree=$(printf '%s' "$rendrag_split" | sed -n '2p')
+else
+    rendrag_commit=""; rendrag_tree=""
+fi
 
 # 3. Build new snapshot.
 new_snapshot="$LOCAL_DIR/.upstream-snapshot.new.json"
 {
-    echo "{"
-    echo "  \"generatedAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
-    echo "  \"pejmanjohn\": \"${pejman_line%%FAIL*}\","
-    echo "  \"rendrag-git\": \"${rendrag_line%%FAIL*}\","
-    echo "  \"pejmanjohnReachable\": $([ "${pejman_line#*FAIL}" = "$pejman_line" ] && echo true || echo false),"
-    echo "  \"rendragReachable\": $([ "${rendrag_line#*FAIL}" = "$rendrag_line" ] && echo true || echo false)"
-    echo "}"
+    printf '{\n'
+    printf '  "generatedAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    printf '  "pejmanjohn": {\n'
+    printf '    "reachable": %s,\n' "$([ "$pejman_ok" -eq 1 ] && echo true || echo false)"
+    printf '    "commit": "%s",\n' "$pejman_commit"
+    printf '    "tree":   "%s"\n'   "$pejman_tree"
+    printf '  },\n'
+    printf '  "rendrag-git": {\n'
+    printf '    "reachable": %s,\n' "$([ "$rendrag_ok" -eq 1 ] && echo true || echo false)"
+    printf '    "commit": "%s",\n' "$rendrag_commit"
+    printf '    "tree":   "%s"\n'   "$rendrag_tree"
+    printf '  }\n'
+    printf '}\n'
 } > "$new_snapshot"
 
 # 4. Compare with previous snapshot, write report if drift.
@@ -116,7 +134,7 @@ fi
 mv "$new_snapshot" "$SNAPSHOT"
 
 # 5. Decide exit code.
-if echo "$pejman_line" | grep -q FAIL || echo "$rendrag_line" | grep -q FAIL; then
+if [ "$pejman_ok" -ne 1 ] || [ "$rendrag_ok" -ne 1 ]; then
     echo "refresh-upstream: one or both upstreams unreachable; see $report_file" >&2
     exit 1
 fi
