@@ -95,15 +95,34 @@ new_snapshot="$LOCAL_DIR/.upstream-snapshot.new.json"
 
 # 4. Compare with previous snapshot, write report if drift.
 report_file="$REPORT_DIR/$(date -u +%Y-%m-%dT%H-%M-%SZ)-upstream.md"
+# Compare ONLY the structural upstream fields (ignore generatedAt which
+# changes on every run). We extract the per-upstream blocks from both
+# snapshots and diff those, so a fresh snapshot with the same upstream refs
+# reports "no drift".
 diff_output="(no previous snapshot; first run)"
+drift_detected=1
 if [ -f "$SNAPSHOT" ]; then
-    diff_output=$(diff -u "$SNAPSHOT" "$new_snapshot" || true)
-fi
-
-# Decide whether drift was detected.
-drift_detected=0
-if echo "$diff_output" | grep -q "^[+-]"; then
-    drift_detected=1
+    prev_normalized=$(awk '
+        /"pejmanjohn":/ { in_block="pej"; next }
+        /"rendrag-git":/ { in_block="ren"; next }
+        /^  },?$/ { in_block=""; next }
+        /^}$/ { in_block=""; next }
+        in_block != "" { print }
+    ' "$SNAPSHOT")
+    new_normalized=$(awk '
+        /"pejmanjohn":/ { in_block="pej"; next }
+        /"rendrag-git":/ { in_block="ren"; next }
+        /^  },?$/ { in_block=""; next }
+        /^}$/ { in_block=""; next }
+        in_block != "" { print }
+    ' "$new_snapshot")
+    if [ "$prev_normalized" = "$new_normalized" ] && [ -n "$prev_normalized" ]; then
+        diff_output="(no drift detected; upstream HEADs match)"
+        drift_detected=0
+    else
+        diff_output=$(diff -u <(printf '%s\n' "$prev_normalized") <(printf '%s\n' "$new_normalized") || true)
+        drift_detected=1
+    fi
 fi
 
 {
