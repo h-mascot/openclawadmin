@@ -100,6 +100,12 @@ if [ -f "$SNAPSHOT" ]; then
     diff_output=$(diff -u "$SNAPSHOT" "$new_snapshot" || true)
 fi
 
+# Decide whether drift was detected.
+drift_detected=0
+if echo "$diff_output" | grep -q "^[+-]"; then
+    drift_detected=1
+fi
+
 {
     echo "# Upstream sync report"
     echo
@@ -135,9 +141,14 @@ mv "$new_snapshot" "$SNAPSHOT"
 
 # 5. Decide exit code.
 if [ "$pejman_ok" -ne 1 ] || [ "$rendrag_ok" -ne 1 ]; then
-    echo "refresh-upstream: one or both upstreams unreachable; see $report_file" >&2
+    echo "refresh-upstream: UNREACHABLE upstream; see $report_file" >&2
     exit 1
 fi
 
-echo "refresh-upstream: ok, see $report_file"
+if [ "$drift_detected" -eq 1 ]; then
+    echo "refresh-upstream: DRIFT DETECTED — review $report_file; auto-merge disabled by design, run with --apply after review."
+    exit 0
+fi
+
+echo "refresh-upstream: ok, no drift, see $report_file"
 exit 0
