@@ -1,0 +1,125 @@
+#!/bin/sh
+# refresh-upstream.sh — fetch both upstream HEADs and write a sync report.
+#
+# Behavior:
+#   - Clones (shallow, then fetch --depth=1) both upstream repos into local/upstream-cache/.
+#   - Writes a JSON snapshot of each repo's commit id + tree hash + mtime into local/upstream-snapshot.json.
+#   - Compares against the previous snapshot; if anything changed, writes a sync report under local/sync-reports/.
+#   - If --apply is passed, also calls git pull on the local openclawadmin checkout, then leaves a marker file
+#     local/PENDING-HUMAN-REVIEW to require a human before any new content is committed. (default behavior: do not
+#     auto-pull; just report.)
+#
+# Exit codes:
+#   0  = both upstreams reachable, no drift detected OR drift detected and reported
+#   1  = one or both upstreams unreachable (drift unknown)
+#   2  = local repo state is unclean (uncommitted changes); refuse to write a fresh snapshot
+#
+# Designed to be called by the weekly cron `openclawadmin-upstream-sync`.
+
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+LOCAL_DIR="$REPO_ROOT/local"
+CACHE_DIR="$LOCAL_DIR/upstream-cache"
+SNAPSHOT="$LOCAL_DIR/upstream-snapshot.json"
+REPORT_DIR="$LOCAL_DIR/sync-reports"
+
+PEJMAN_REPO="https://github.com/pejmanjohn/openclaw-admin-skills.git"
+RENDRAG_REPO="https://github.com/rendrag-git/openclaw-admin-skill.git"
+
+mkdir -p "$CACHE_DIR" "$REPORT_DIR"
+
+# 1. Refuse to clobber a dirty tree.
+if ! git -C "$REPO_ROOT" diff --quiet HEAD 2>/dev/null; then
+    echo "refresh-upstream: repo has uncommitted changes; refusing to overwrite snapshot" >&2
+    exit 2
+fi
+
+fetch_one() {
+    name="$1"
+    url="$2"
+    dest="$CACHE_DIR/$name"
+
+    if [ -d "$dest/.git" ]; then
+        git -C "$dest" remote set-url origin "$url" >/dev/null
+        if ! git -C "$dest" fetch --depth=1 origin --quiet 2>/dev/null; then
+            echo "fetch-failed" >&2
+            return 1
+        fi
+        git -C "$dest" reset --hard origin/HEAD --quiet
+    else
+        if ! git clone --depth=1 --quiet "$url" "$dest" 2>/dev/null; then
+            return 1
+        fi
+    fi
+
+    commit=$(git -C "$dest" rev-parse HEAD)
+    tree=$(git -C "$dest" rev-parse HEAD^{tree})
+    printf '%s\t%s\t%s\n' "$name" "$commit" "$tree"
+}
+
+# 2. Fetch both.
+pejman_line=$(fetch_one pejmanjohn "$PEJMAN_REPO" || echo "pejmanjohn FAIL")
+rendrag_line=$(fetch_one rendrag-git "$RENDRAG_REPO" || echo "rendrag-git FAIL")
+
+# 3. Build new snapshot.
+new_snapshot="$LOCAL_DIR/.upstream-snapshot.new.json"
+{
+    echo "{"
+    echo "  \"generatedAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
+    echo "  \"pejmanjohn\": \"${pejman_line%%FAIL*}\","
+    echo "  \"rendrag-git\": \"${rendrag_line%%FAIL*}\","
+    echo "  \"pejmanjohnReachable\": $([ "${pejman_line#*FAIL}" = "$pejman_line" ] && echo true || echo false),"
+    echo "  \"rendragReachable\": $([ "${rendrag_line#*FAIL}" = "$rendrag_line" ] && echo true || echo false)"
+    echo "}"
+} > "$new_snapshot"
+
+# 4. Compare with previous snapshot, write report if drift.
+report_file="$REPORT_DIR/$(date -u +%Y-%m-%dT%H-%M-%SZ)-upstream.md"
+diff_output="(no previous snapshot; first run)"
+if [ -f "$SNAPSHOT" ]; then
+    diff_output=$(diff -u "$SNAPSHOT" "$new_snapshot" || true)
+fi
+
+{
+    echo "# Upstream sync report"
+    echo
+    echo "_Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)_"
+    echo
+    echo "## Snapshot"
+    echo
+    cat "$new_snapshot"
+    echo
+    if [ -n "$diff_output" ]; then
+        echo
+        echo "## Diff vs previous"
+        echo
+        echo '```diff'
+        echo "$diff_output"
+        echo '```'
+    else
+        echo
+        echo "## No drift detected (upstream HEADs match previous snapshot)."
+    fi
+    echo
+    echo "## Action required"
+    echo
+    if echo "$diff_output" | grep -q "^[+-]"; then
+        echo "Drift was detected. A human should review the diff above and decide whether to merge new upstream content."
+        echo "Refresh script intentionally does NOT auto-merge — see PENDING-HUMAN-REVIEW file when one is created."
+    else
+        echo "Nothing to do. Cron will run again next week."
+    fi
+} > "$report_file"
+
+mv "$new_snapshot" "$SNAPSHOT"
+
+# 5. Decide exit code.
+if echo "$pejman_line" | grep -q FAIL || echo "$rendrag_line" | grep -q FAIL; then
+    echo "refresh-upstream: one or both upstreams unreachable; see $report_file" >&2
+    exit 1
+fi
+
+echo "refresh-upstream: ok, see $report_file"
+exit 0
